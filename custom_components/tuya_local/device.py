@@ -144,6 +144,7 @@ class TuyaLocalDevice(object):
         self._protocol_configured = protocol_version
         self._poll_only = poll_only
         self._temporary_poll = False
+        self._write_only = False
         self._reset_cached_state()
 
         self._hass = hass
@@ -195,6 +196,11 @@ class TuyaLocalDevice(object):
         """Return True if the device has returned some state."""
         cached = self._get_cached_state()
         return len(cached) > 1 or cached.get("updated_at", 0) > 0
+
+    @property
+    def assumed_state(self):
+        """Return True if the device does not report state and uses optimistic state."""
+        return self._write_only
 
     @callback
     def actually_start(self, event=None):
@@ -384,6 +390,16 @@ class TuyaLocalDevice(object):
                             lambda: self._api.status(),
                             f"Failed to fetch device status for {self.name}",
                         )
+                        if poll is None and self._api.parent:
+                            online = await self._retry_on_failed_connection(
+                                self._subdevice_online_via_parent,
+                                f"Failed to query gateway sub-devices for {self.name}",
+                            )
+                            if online:
+                                self._write_only = True
+                                self._cached_state["updated_at"] = now
+                                for entity in self._children:
+                                    entity.schedule_update_ha_state()
                         dps_updated = False
                         full_poll = True
                     self._last_full_poll = now
@@ -562,10 +578,24 @@ class TuyaLocalDevice(object):
         self._last_connection = 0
         self._last_full_poll = 0
 
+    def _subdevice_online_via_parent(self):
+        """Return True if the parent gateway reports this sub-device as online."""
+        if not self._api.parent or not self.dev_cid:
+            return False
+        subdevs = self._api.parent.subdev_query()
+        if not isinstance(subdevs, dict):
+            return False
+        data = subdevs.get("data")
+        if not isinstance(data, dict):
+            return False
+        online = data.get("online")
+        return isinstance(online, list) and self.dev_cid in online
+
     def _refresh_cached_state(self):
         new_state = self._api.status()
         if new_state:
             if "Err" not in new_state:
+                self._write_only = False
                 self._cached_state = self._cached_state | new_state.get("dps", {})
                 self._cached_state["updated_at"] = time()
                 for entity in self._children:
@@ -588,6 +618,11 @@ class TuyaLocalDevice(object):
                     new_state.get("Err"),
                     new_state.get("Error", "message not provided"),
                 )
+        elif self._subdevice_online_via_parent():
+            self._write_only = True
+            self._cached_state["updated_at"] = time()
+            for entity in self._children:
+                entity.schedule_update_ha_state()
         _LOGGER.debug(
             "%s refreshed device state: %s",
             self.name,
@@ -662,6 +697,9 @@ class TuyaLocalDevice(object):
         self._api.set_multiple_values(properties, nowait=True)
         now = time()
         self._last_connection = now
+        if self._write_only:
+            self._cached_state = self._cached_state | properties
+            self._cached_state["updated_at"] = now
         pending_updates = self._get_pending_updates()
         for key in properties.keys():
             pending_updates[key]["updated_at"] = now

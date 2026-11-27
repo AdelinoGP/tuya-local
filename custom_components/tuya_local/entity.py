@@ -46,6 +46,10 @@ class TuyaLocalEntity:
         return self._device.has_returned_state and self._config.available(self._device)
 
     @property
+    def assumed_state(self):
+        return getattr(self._device, "assumed_state", False) is True
+
+    @property
     def has_entity_name(self):
         return True
 

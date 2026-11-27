@@ -299,6 +299,11 @@ class TestAsyncMethods:
         # Default implementation is a no-op
         entity.on_receive({}, False)
 
+    def test_assumed_state_reflects_device(self, entity, mock_device):
+        assert entity.assumed_state is False
+        mock_device.assumed_state = True
+        assert entity.assumed_state is True
+
 
 class TestUnitFromAscii:
     def test_celsius(self):

@@ -756,3 +756,85 @@ async def test_refresh_error_914_stays_quiet_when_rotating_protocols(
         await subject.async_refresh()
 
     assert caplog.text == ""
+
+
+@pytest.mark.asyncio
+async def test_subdevice_falls_back_to_parent_subdev_query_when_status_is_none(
+    patched_hass, mocker
+):
+    """Write-only sub-devices (e.g. Tuya Beacon) are marked reachable when online on parent."""
+    parent = mocker.MagicMock()
+    parent.subdev_query.return_value = {
+        "reqType": "subdev_online_stat_report",
+        "data": {"online": ["dc2350220324"], "offline": []},
+    }
+    child = mocker.MagicMock()
+    child.parent = parent
+    child.status.return_value = None
+    mocker.patch("tinytuya.Device", side_effect=[parent, child])
+
+    subject = TuyaLocalDevice(
+        "Beacon Bulb",
+        "gateway_id",
+        "192.168.1.10",
+        "some_local_key",
+        3.4,
+        "dc2350220324",
+        patched_hass,
+    )
+    subject._api_protocol_version_index = 0
+    subject._api_protocol_working = True
+
+    await subject.async_refresh()
+
+    assert subject.has_returned_state
+    assert subject.assumed_state
+    parent.subdev_query.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_subdevice_not_reachable_when_missing_from_parent_subdev_query(
+    patched_hass, mocker
+):
+    """Sub-device stays unreachable if status() is None and cid is not online on parent."""
+    parent = mocker.MagicMock()
+    parent.subdev_query.return_value = {
+        "reqType": "subdev_online_stat_report",
+        "data": {"online": ["other_cid"], "offline": ["dc2350220324"]},
+    }
+    child = mocker.MagicMock()
+    child.parent = parent
+    child.status.return_value = None
+    mocker.patch("tinytuya.Device", side_effect=[parent, child])
+
+    subject = TuyaLocalDevice(
+        "Beacon Bulb",
+        "gateway_id",
+        "192.168.1.10",
+        "some_local_key",
+        3.4,
+        "dc2350220324",
+        patched_hass,
+    )
+    subject._api_protocol_version_index = 0
+    subject._api_protocol_working = True
+
+    await subject.async_refresh()
+
+    assert not subject.has_returned_state
+    assert not subject.assumed_state
+
+
+def test_write_only_subdevice_retains_optimistic_state_on_set_values(subject, mock_api):
+    """Write-only sub-devices persist sent DPs in cached state."""
+    subject._write_only = True
+    subject._pending_updates = {
+        "1": {"value": True, "updated_at": time(), "sent": False},
+        "2": {"value": "colour", "updated_at": time(), "sent": False},
+    }
+
+    subject._set_values({"1": True, "2": "colour"})
+
+    assert subject._cached_state["1"] is True
+    assert subject._cached_state["2"] == "colour"
+    assert subject._cached_state["updated_at"] > 0
