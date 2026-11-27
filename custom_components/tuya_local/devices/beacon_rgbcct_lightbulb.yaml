@@ -51,15 +51,15 @@ entities:
               min: 0
               max: 360
           - name: s
-            bytes: 2
+            bytes: 1
             range:
               min: 0
-              max: 1000
+              max: 100
           - name: v
-            bytes: 2
+            bytes: 1
             range:
-              min: 0
-              max: 1000
+              min: 1
+              max: 100
   - entity: time
     translation_key: timer
     category: config
